@@ -46,6 +46,13 @@
   .sec{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:11px 14px 11px 40px;border-top:1px solid var(--line)}
   .sec .cnt{margin-left:auto;font-size:13px;color:var(--sub);white-space:nowrap}
   .study-btn{flex:none;min-height:40px;white-space:nowrap}
+  #reading-study-options{margin:0 0 14px;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  #reading-study-options summary{cursor:pointer;font-weight:700;color:var(--acc)}
+  #reading-study-options fieldset{min-width:0;margin:10px 0;border:1px solid var(--line);border-radius:8px;padding:8px}
+  #reading-study-options label{display:flex;align-items:center;gap:6px;max-width:100%;overflow-wrap:anywhere;cursor:pointer}
+  #reading-study-options label span{min-width:0}
+  #reading-study-options .reading-paper-choices{max-height:170px;overflow:auto}
+  #reading-study-options .reading-combination-result{justify-content:space-between;align-items:end}
   .study-scope{margin:-2px 0 10px;color:var(--sub);font-size:14px;overflow-wrap:anywhere}
   .topbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
   .counts{font-size:17px;display:flex;gap:10px;margin:0 6px;font-variant-numeric:tabular-nums}
@@ -100,6 +107,8 @@ import { mediaBase } from './lib/config.js';
 import { mountOriginalCard } from './lib/card-view.js';
 import { mountTeachingBrowser } from './lib/teaching-card-browser.js';
 import { formatHtml } from './lib/card-format.js';
+import { readingStudyRows } from './lib/reading-paper.js';
+import { UNMARKED } from './lib/library-rules.js';
 
 const $ = (s) => document.querySelector(s);
 const app = $('#app');
@@ -124,13 +133,19 @@ let code = '';
 // ---------- 状态 ----------
 const S = { api: null, learner: null, skew: 0, today: 0, papers: [], cards: new Map(), log: [], pending: [], flushing: false,
   managed: false, review: [], browser: null, view: 'home', deck: '阅读词', wordsReturn: 'home', sess: null, undo: [], expandedPapers: new Set(), wf: { unit: 'all', st: 'all', q: '' } };
+const readingChoice = { open: false, papers: new Set(), passages: new Set(), tiers: new Set() };
 const UNDO_MAX = 3;
 const now = () => Date.now() + S.skew;
 const unitOf = (c) => c.paper + '|' + c.sec;
 const unitsOf = (c) => (c.d.source_sections || [c.sec]).map((s) => c.paper + '|' + s);
 const paperOf = (id) => S.papers.find((p) => p.paper_id === id);
 const secOf = (pid, sid) => (paperOf(pid)?.sections || []).find((s) => s.id === sid);
-const visiblePapers = () => S.papers.map((p) => ({ ...p, sections: p.sections.filter((s) => [...S.cards.values()].some((c) => !c.deleted && c.paper === p.paper_id && (c.d.source_sections || [c.sec]).includes(s.id))) })).filter((p) => p.sections.length);
+function visiblePapers() {
+  const accessible = new Set();
+  for (const card of S.cards.values()) if (!card.deleted) for (const unit of unitsOf(card)) accessible.add(unit);
+  return S.papers.map((p) => ({ ...p, sections: p.sections.filter((s) => accessible.has(p.paper_id + '|' + s.id)) }))
+    .filter((p) => p.sections.length);
+}
 const decks = [{ name: '阅读词', icon: '📖' }, { name: '写作词', icon: '✍️' }];
 const deckOfPaper = (paper) => paper.bank === '写作词' ? '写作词' : '阅读词';
 const papersInDeck = (papers, deck) => papers.filter((paper) => deckOfPaper(paper) === deck);
@@ -257,6 +272,46 @@ function renderHome() {
   $('#rs')?.addEventListener('click', (e) => { e.preventDefault(); S.api.reset(); location.reload(); });
 }
 
+function bindReadingChoice(panel, rows) {
+  const paperChoices = new Map(rows.map((row) => [row.paperId, row.paperName]));
+  const available = (values, options) => {
+    for (const value of values) if (!options.has(value)) values.delete(value);
+  };
+  function redraw() {
+    available(readingChoice.papers, paperChoices);
+    const paperScope = rows.filter((row) => !readingChoice.papers.size || readingChoice.papers.has(row.paperId));
+    const passages = new Map(paperScope.flatMap((row) => row.passages.map((value) => [value, value])));
+    const tiers = new Map(paperScope.flatMap((row) => row.tiers.map((value) => [value, value === UNMARKED ? '未标档位' : value])));
+    available(readingChoice.passages, passages);
+    available(readingChoice.tiers, tiers);
+    const matches = (values, active) => !active.size || values.some((value) => active.has(value));
+    const scoped = paperScope.filter((row) => matches(row.passages, readingChoice.passages) && matches(row.tiers, readingChoice.tiers));
+    const keys = new Set(scoped.map((row) => row.key)), units = [...new Set(scoped.flatMap((row) => row.units))];
+    const queue = qn(queueFor(units, keys)), n = queue.n + queue.l + queue.r;
+    const choices = (dim, legend, options, style = '') =>
+      `<fieldset${style ? ` class="${style}"` : ''}><legend>${legend}</legend><div class="row">${[...options].map(([value, label]) =>
+        `<label><input type="checkbox" data-reading-filter="${dim}" value="${esc(value)}" ${readingChoice[dim].has(value) ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div></fieldset>`;
+    const label = [readingChoice.papers.size === 1 ? paperChoices.get([...readingChoice.papers][0]) : '试卷组合',
+      ...readingChoice.passages, ...[...readingChoice.tiers].map((t) => tiers.get(t))].join(' · ');
+    const body = panel.querySelector('#reading-study-body');
+    body.innerHTML = `${choices('papers', '试卷', paperChoices, 'reading-paper-choices')}
+      ${choices('passages', '篇章', passages)}${choices('tiers', '词库档位', tiers)}
+      <p class="faint">每组可多选，留空表示全部。</p>
+      <div class="row reading-combination-result"><div id="reading-study-count" role="status">
+        选中 <b>${keys.size}</b> 词 · 今天可背 <b>${n}</b> 词 <span class="faint">（新 ${queue.n} · 复习 ${queue.r + queue.l}）</span>
+      </div><button class="pri study-btn" type="button" id="study-reading-combination" ${n ? '' : 'disabled'}>背诵所选组合</button></div>`;
+    body.querySelectorAll('[data-reading-filter]').forEach((box) => box.onchange = () => {
+      const dim = box.dataset.readingFilter, value = box.value, selection = readingChoice[dim];
+      box.checked ? selection.add(value) : selection.delete(value);
+      redraw();
+      [...body.querySelectorAll('[data-reading-filter]')].find((control) => control.dataset.readingFilter === dim && control.value === value)?.focus({ preventScroll: true });
+    });
+    body.querySelector('#study-reading-combination').onclick = () => startStudy(units, label, keys);
+  }
+  panel.ontoggle = () => { readingChoice.open = panel.open; };
+  redraw();
+}
+
 function renderPick() {
   const cn = todayCounts();
   const studyButton = (attr, id, label, k, text = '背诵') => {
@@ -270,7 +325,7 @@ function renderPick() {
     const counts = stats([unit], topic?.keys), available = qn(queueFor([unit], topic?.keys));
     const title = topic?.title || secTitle(section);
     const action = studyButton(topic ? 'data-study-topic' : 'data-study-unit', topic?.id || unit, paper.name + ' · ' + title, available);
-    return `<div class="sec"${topic ? ' data-topic-row' : ''}><span class="name"><b>${esc(title)}</b>${!topic && section.piece ? ` <span class="faint hide-s">${esc(section.board)}</span>` : ''}${!topic && section.level ? ` <span class="chip lv">${esc(section.level)}</span>` : ''}</span>
+    return `<div class="sec"${topic ? ' data-topic-row' : ''}><span class="name"><b>${esc(title)}</b>${!topic && section.piece ? ` <span class="faint hide-s">${esc(section.board)}</span>` : ''}${!topic && section.level && !(section.tiers?.length > 1) ? ` <span class="chip lv">${esc(section.level)}</span>` : ''}</span>
       <span class="cnt">${counts.total} 词 · <span class="n-new">新 ${counts.new}</span> · <span class="n-rev">待复习 ${available.r + available.l}</span>${counts.sus ? ` · <span class="n-sus">不再背 ${counts.sus}</span>` : ''}</span>${action}</div>`;
   };
   const renderSections = (paper) => paper.sections.map((section) =>
@@ -278,6 +333,7 @@ function renderPick() {
       ? [...groups.values()].map((topic) => renderSection(paper, section, topic)).join('')
       : renderSection(paper, section)).join('');
   const papers = papersInDeck(visiblePapers(), S.deck);
+  const readingRows = S.deck === '阅读词' ? readingStudyRows(papers, S.cards.values()) : [];
   const blocks = papers.map((paper, index) => {
     const expanded = S.expandedPapers.has(paper.paper_id);
     const panelId = `paper-sections-${index}`;
@@ -288,10 +344,12 @@ function renderPick() {
   }).join('');
   app.innerHTML = `<div class="wrap"><div class="topbar"><button class="ghost" id="back">← 返回</button><h1 style="margin:0">${S.deck}</h1><span class="sp"></span><button class="ghost" id="manage-cards">管理卡片</button></div>
     <div class="card"><h2>今天想背哪一份？</h2><div class="faint" style="margin:-4px 0 12px">点材料名称展开，按篇章或话题选择今天要背的内容。</div>
+      ${readingRows.length ? `<details id="reading-study-options" ${readingChoice.open ? 'open' : ''}><summary>按试卷标签组合背诵</summary><div id="reading-study-body"></div></details>` : ''}
       ${blocks || '<p class="sub">这个词库目前没有可见的卡片。</p>'}
       <div class="faint">每天最多学 ${S.learner.new_per_day} 个新词，今天已学 ${cn.newDone} 个；按自己的时间安排就好。</div></div></div>`;
   $('#back').onclick = () => go('home');
   $('#manage-cards').onclick = () => go('words');
+  if (readingRows.length) bindReadingChoice($('#reading-study-options'), readingRows);
   app.querySelectorAll('.paper').forEach((block, index) => {
     const paper = papers[index];
     const toggle = block.querySelector('.paper-toggle');

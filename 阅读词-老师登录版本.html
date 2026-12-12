@@ -233,18 +233,18 @@ async function deleteLearner(l) {
 }
 
 // ---------- 单个学生 ----------
-async function openLearner(l, note) {
+async function openLearner(l, note, { warning = false } = {}) {
   app.innerHTML = '<p class="faint">加载中…</p>';
   try {
     const [asg, rows, stats] = await Promise.all([api.listAssignments(l.id), api.getCards(l.id), api.dailyStats(l.id, 14).catch(() => [])]);
     const bank = await api.getBankCardsByKeys(rows.map((c) => c.card_key));
-    renderLearner(l, asg, rows, stats, bank, note);
+    renderLearner(l, asg, rows, stats, bank, note, warning);
   } catch (e) {
     if (authFail(e)) { ssSet('anki_test_teacher_token', null); return showLogin('登录过期，请重新登录'); }
-    app.innerHTML = `${nav()}<div class="card"><p class="err">${esc(e.message)}${noSql(e.message)}</p><button id="bk">返回</button></div>`; bindNav(); $('#bk').onclick = showList;
+    app.innerHTML = `${nav()}<div class="card">${warning && note ? `<p class="err" role="alert">${esc(note)}</p>` : ''}<p class="err">${esc(e.message)}${noSql(e.message)}</p><button id="bk">返回</button></div>`; bindNav(); $('#bk').onclick = showList;
   }
 }
-function renderLearner(l, asg, rows, stats, bank, note) {
+function renderLearner(l, asg, rows, stats, bank, note, warning) {
   const today = dayNumber(Date.now());
   const bmap = new Map(bank.map((b) => [b.card_key, b]));
   const asgSet = new Set(asg.map((a) => a.paper_id + '|' + a.section_id));
@@ -298,7 +298,7 @@ function renderLearner(l, asg, rows, stats, bank, note) {
   app.innerHTML = `${nav()}
     <div class="card"><div class="row"><button class="ghost" id="bk">← 学生列表</button><h1 style="margin:0">${esc(l.name)}</h1><span class="chip">学生版</span><button class="pri" id="open-card-manager">管理卡片</button><span class="sp"></span><span class="faint">最近打开：${fmtTime(l.last_active)}</span></div>
       <div class="row" style="margin-top:10px"><span class="sub">专属链接</span><span class="linkbox sp">${esc(linkOf(l))}</span><button id="cp">复制</button></div>
-      ${note ? `<p class="ok">${esc(note)}</p>` : ''}</div>
+      ${note ? `<p class="${warning ? 'err' : 'ok'}" role="${warning ? 'alert' : 'status'}">${esc(note)}</p>` : ''}</div>
 
     <div class="row student-tabs" role="tablist" aria-label="学生管理">
       ${[['cards', '管理卡片'], ['manage', '学习管理'], ['progress', '已布置与进度'], ['assign', '选词布置']].map(([id, label]) => `<button id="student-tab-${id}" role="tab" data-student-tab="${id}" aria-controls="student-panel-${id}">${label}</button>`).join('')}
@@ -358,7 +358,7 @@ function renderLearner(l, asg, rows, stats, bank, note) {
     if (id === 'cards' && !managerMounted) loadManager();
     else if (id === 'cards') manager?.refresh();
     if (id === 'assign' && !libraryMounted) {
-      mountLibrary($('#assignment-picker'), { api, papers: ps, learner: l, onAssigned: (msg) => { learnerTab = 'progress'; return openLearner(l, msg); } });
+      mountLibrary($('#assignment-picker'), { api, papers: ps, learner: l, onAssigned: (msg, outcome) => { learnerTab = 'progress'; return openLearner(l, msg, outcome); } });
       libraryMounted = true;
     }
   }

@@ -5,9 +5,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { prepareTeachingImport } from './teaching-import.mjs';
-import { parseFilename } from '../lib/library-rules.js';
+import { matchManifestPart } from '../lib/exam-import.js';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const work = path.resolve(repo, '../import-work/teaching-upload');
+const work = path.resolve(process.env.TEACHING_IMPORT_WORK_DIR || path.resolve(repo, '../import-work/teaching-upload'));
 const port = Number(process.env.TEACHING_PORT || 8767), origin = `http://127.0.0.1:${port}`;
 const sessions = new Map();
 const inside = (root, file) => file.startsWith(root + path.sep);
@@ -23,17 +23,27 @@ const server = http.createServer(async (req, res) => {
       for (const dir of sessions.values()) removeSession(dir); sessions.clear(); send(res, 200, { stopped: true }); server.close(); return;
     }
     if (pathname === '/_import/check' && req.method === 'POST') {
-      const filename = u.searchParams.get('filename'); parseFilename(filename);
+      const filename = u.searchParams.get('filename');
+      const manifestLength = Number(req.headers['x-import-manifest-length'] || 0);
+      if (!Number.isInteger(manifestLength) || manifestLength < 0 || manifestLength > 10 * 1024 * 1024) {
+        return send(res, 400, { error: '配套清单长度无效（最多 10 MB）' });
+      }
       const options = JSON.parse(req.headers['x-import-options'] ? decodeURIComponent(req.headers['x-import-options']) : '{}');
       const chunks = []; let size = 0;
-      for await (const chunk of req) { size += chunk.length; if (size > 200 * 1024 * 1024) { req.resume(); return send(res, 413, { error: '文件超过 200 MB，请拆成较小的词库包' }); } chunks.push(chunk); }
-      if (!size) return send(res, 400, { error: '文件为空' });
+      for await (const chunk of req) { size += chunk.length; if (size > manifestLength + 200 * 1024 * 1024) { req.resume(); return send(res, 413, { error: '文件超过 200 MB，请拆成较小的词库包' }); } chunks.push(chunk); }
+      if (size <= manifestLength) return send(res, 400, { error: 'APKG 文件为空' });
+      const payload = Buffer.concat(chunks);
+      let context;
+      if (manifestLength) {
+        const manifest = JSON.parse(payload.subarray(0, manifestLength).toString('utf8').replace(/^\uFEFF/, ''));
+        context = { manifest, part: matchManifestPart(manifest, filename) };
+      }
       for (const dir of sessions.values()) removeSession(dir); sessions.clear();
       fs.mkdirSync(work, { recursive: true });
       const id = crypto.randomBytes(16).toString('hex'), dir = path.join(work, id), input = path.join(dir, 'input.apkg');
-      fs.mkdirSync(dir); fs.writeFileSync(input, Buffer.concat(chunks));
+      fs.mkdirSync(dir); fs.writeFileSync(input, payload.subarray(manifestLength));
       try {
-        const plan = await prepareTeachingImport(input, filename, options, dir);
+        const plan = await prepareTeachingImport(input, filename, options, dir, context);
         sessions.set(id, dir); send(res, 200, { id, plan });
       } catch (e) { removeSession(dir); throw e; }
       finally { if (fs.existsSync(input)) fs.unlinkSync(input); }
