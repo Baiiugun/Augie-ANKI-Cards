@@ -111,9 +111,9 @@
 <script type="module">
 import { dayNumber } from './lib/anki-sched.js';
 import { login } from './lib/teacher-api.js';
-import { createTeacherApi, createMockTeacherApi } from './lib/yuedu-api.js?v=20261219-textbook-01';
-import { mountLibrary } from './lib/teaching-library.js?v=20261219-textbook-01';
-import { mountUpload } from './lib/teaching-upload.js?v=20261219-textbook-01';
+import { createTeacherApi, createMockTeacherApi } from './lib/yuedu-api.js?v=20261219-textbook-upload';
+import { mountLibrary } from './lib/teaching-library.js?v=20261219-textbook-upload';
+import { mountUpload } from './lib/teaching-upload.js?v=20261219-textbook-upload';
 import { mountTeachingBrowser } from './lib/teaching-card-browser.js';
 
 const $ = (s) => document.querySelector(s);
@@ -433,15 +433,16 @@ function renderLearner(l, asg, rows, stats, bank, note, warning) {
 }
 
 // ---------- 词库 ----------
-function showBank() {
+function showBank(initialPaper) {
   view = 'bank';
   app.innerHTML = `${nav()}<div id="library-root"></div>`; bindNav();
-  mountLibrary($('#library-root'), { api, papers: papers || [], learners });
+  mountLibrary($('#library-root'), { api, papers: papers || [], learners, initialPaper });
 }
 function showImport() {
   view = 'import';
   app.innerHTML = `${nav()}<div id="upload-root"></div>`; bindNav();
-  mountUpload($('#upload-root'), { api, papers: papers || [], onImported: async () => { papers = await api.listPapers(); } });
+  mountUpload($('#upload-root'), { api, papers: papers || [],
+    onImported: async (verifiedPapers) => { papers = verifiedPapers || await api.listPapers(); }, onViewBook: showBank });
 }
 
 const saved = ssGet('anki_test_teacher_token');
