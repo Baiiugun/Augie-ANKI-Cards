@@ -133,7 +133,7 @@ let code = '';
 // ---------- 状态 ----------
 const S = { api: null, learner: null, skew: 0, today: 0, papers: [], cards: new Map(), log: [], pending: [], flushing: false,
   managed: false, review: [], browser: null, view: 'home', deck: '阅读词', wordsReturn: 'home', sess: null, undo: [], expandedPapers: new Set(), wf: { unit: 'all', st: 'all', q: '' } };
-const readingChoice = { open: false, papers: new Set(), passages: new Set(), tiers: new Set() };
+const readingChoice = { open: false, papers: new Set(), passages: new Set(), tiers: new Set(), chapters: new Set() };
 const UNDO_MAX = 3;
 const now = () => Date.now() + S.skew;
 const unitOf = (c) => c.paper + '|' + c.sec;
@@ -284,18 +284,22 @@ function bindReadingChoice(panel, rows) {
     const tiers = new Map(paperScope.flatMap((row) => row.tiers.map((value) => [value, value === UNMARKED ? '未标档位' : value])));
     available(readingChoice.passages, passages);
     available(readingChoice.tiers, tiers);
+    const chapterChoices = new Map(paperScope.flatMap((row) => row.chapters.map((value) => [value, value])));
+    available(readingChoice.chapters, chapterChoices);
     const matches = (values, active) => !active.size || values.some((value) => active.has(value));
-    const scoped = paperScope.filter((row) => matches(row.passages, readingChoice.passages) && matches(row.tiers, readingChoice.tiers));
+    const scoped = paperScope.filter((row) => matches(row.passages, readingChoice.passages) && matches(row.tiers, readingChoice.tiers) &&
+      matches(row.chapters, readingChoice.chapters));
     const keys = new Set(scoped.map((row) => row.key)), units = [...new Set(scoped.flatMap((row) => row.units))];
     const queue = qn(queueFor(units, keys)), n = queue.n + queue.l + queue.r;
     const choices = (dim, legend, options, style = '') =>
-      `<fieldset${style ? ` class="${style}"` : ''}><legend>${legend}</legend><div class="row">${[...options].map(([value, label]) =>
-        `<label><input type="checkbox" data-reading-filter="${dim}" value="${esc(value)}" ${readingChoice[dim].has(value) ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div></fieldset>`;
-    const label = [readingChoice.papers.size === 1 ? paperChoices.get([...readingChoice.papers][0]) : '试卷组合',
-      ...readingChoice.passages, ...[...readingChoice.tiers].map((t) => tiers.get(t))].join(' · ');
+      options.size ? `<fieldset${style ? ` class="${style}"` : ''}><legend>${legend}</legend><div class="row">${[...options].map(([value, label]) =>
+        `<label><input type="checkbox" data-reading-filter="${dim}" value="${esc(value)}" ${readingChoice[dim].has(value) ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div></fieldset>` : '';
+    const label = [readingChoice.papers.size === 1 ? paperChoices.get([...readingChoice.papers][0]) : '材料组合',
+      ...readingChoice.chapters, ...readingChoice.passages, ...[...readingChoice.tiers].map((t) => tiers.get(t))].join(' · ');
     const body = panel.querySelector('#reading-study-body');
-    body.innerHTML = `${choices('papers', '试卷', paperChoices, 'reading-paper-choices')}
+    body.innerHTML = `${choices('papers', rows.some((row) => row.textbooks) ? '试卷与教材' : '试卷', paperChoices, 'reading-paper-choices')}
       ${choices('passages', '篇章', passages)}${choices('tiers', '词库档位', tiers)}
+      ${choices('chapters', '单元', chapterChoices)}
       <p class="faint">每组可多选，留空表示全部。</p>
       <div class="row reading-combination-result"><div id="reading-study-count" role="status">
         选中 <b>${keys.size}</b> 词 · 今天可背 <b>${n}</b> 词 <span class="faint">（新 ${queue.n} · 复习 ${queue.r + queue.l}）</span>
@@ -344,7 +348,7 @@ function renderPick() {
   }).join('');
   app.innerHTML = `<div class="wrap"><div class="topbar"><button class="ghost" id="back">← 返回</button><h1 style="margin:0">${S.deck}</h1><span class="sp"></span><button class="ghost" id="manage-cards">管理卡片</button></div>
     <div class="card"><h2>今天想背哪一份？</h2><div class="faint" style="margin:-4px 0 12px">点材料名称展开，按篇章或话题选择今天要背的内容。</div>
-      ${readingRows.length ? `<details id="reading-study-options" ${readingChoice.open ? 'open' : ''}><summary>按试卷标签组合背诵</summary><div id="reading-study-body"></div></details>` : ''}
+      ${readingRows.length ? `<details id="reading-study-options" ${readingChoice.open ? 'open' : ''}><summary>按标签组合背诵</summary><div id="reading-study-body"></div></details>` : ''}
       ${blocks || '<p class="sub">这个词库目前没有可见的卡片。</p>'}
       <div class="faint">每天最多学 ${S.learner.new_per_day} 个新词，今天已学 ${cn.newDone} 个；按自己的时间安排就好。</div></div></div>`;
   $('#back').onclick = () => go('home');

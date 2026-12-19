@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { textbookDeckName, textbookUnitCode, verifyTextbookOptions } from '../lib/textbook-reading.js';
 import { readApkg } from './apkg.js';
 import { prepareMapImport } from './map-import.mjs';
 import { COURSES, SOURCE_TYPES, parseTeachingFilename, checkTags, tiersFromTags, mapOfficialVocabulary } from '../lib/library-rules.js';
@@ -10,6 +11,7 @@ import { readTeachingNote } from '../lib/teaching-note.js';
 import { makePresentation } from '../lib/card-presentation.js';
 export async function prepareTeachingImport(file, filename, options, workDir, context) {
   const parsed = parseTeachingFilename(filename, context);
+  if (parsed.textbook) verifyTextbookOptions(parsed, options);
   const bytes = fs.readFileSync(file);
   if (parsed.declared && (parsed.declared.bytes !== bytes.length ||
       parsed.declared.sha256 !== crypto.createHash('sha256').update(bytes).digest('hex'))) {
@@ -35,6 +37,17 @@ export async function prepareTeachingImport(file, filename, options, workDir, co
     if ((!grammar && !meta.courses.length) || meta.courses.some((c) => !COURSES.includes(c))) throw new Error('请选择有效的适用课程');
     if (!SOURCE_TYPES.includes(meta.sourceType)) throw new Error('请选择来源类型');
     if (!['阅读词', '语法词'].includes(meta.use)) throw new Error('当前接入阅读词和语法词；写作词、听力词的训练方式尚未开通，请保留正确用途，待对应功能接入后再导入');
+    let decks = r.decks;
+    if (meta.textbook) {
+      const bookDeck = textbookDeckName(meta.textbook.book);
+      for (const card of r.cards) {
+        const name = r.decks.get(card.did);
+        if (name !== bookDeck && name !== bookDeck + '::' + meta.locator) {
+          throw new Error('APKG 的 Anki Deck 与教材册名或单元不符');
+        }
+      }
+      decks = new Map(r.cards.map((card) => [card.did, bookDeck]));
+    }
     if (!r.cards.length || !r.notes.length) throw new Error('包内没有卡片');
     if (r.revlog.length || r.cards.some((c) => c.sched.reps || c.sched.type || c.sched.queue > 0)) throw new Error('请导出不含学习进度的新词库包，不能把个人答题记录导入教学词库');
     const activeNotes = new Set(r.cards.map((c) => c.nid));
@@ -59,6 +72,7 @@ export async function prepareTeachingImport(file, filename, options, workDir, co
     const registeredIdentity = exam && meta.materialId && ['exam', meta.materialId, meta.sourceType, (meta.edition || '').replace(/\s+/g, '_'), meta.use].join('|');
     const paperId = 'teach:' + hash(registeredIdentity || meta.material.normalize('NFKC').toLowerCase().replace(/[\s_-]+/g, '') + '|' + (meta.edition || '') + '|' + meta.use).slice(0, 24);
     const sectionId = 'part:' + hash(meta.locator).slice(0, 20);
+    const textbookUnit = meta.textbook && textbookUnitCode(meta.textbook.unit);
     const errors = [], cards = [], media = new Set(), guids = new Set(), warnings = new Set(), ritRanges = new Set();
     if (grammar) {
       const topics = [...new Set(r.notes.filter((n) => activeNotes.has(n.id)).flatMap((n) => n.tags.filter((t) => t.startsWith('专题::')).map((t) => t.slice(4))))];
@@ -68,9 +82,9 @@ export async function prepareTeachingImport(file, filename, options, workDir, co
     for (const n of notes) {
       const model = r.models.get(n.mid);
       const { sound, ...d } = readTeachingNote(n, model, { use: meta.use });
-      d.presentation = makePresentation(n, model, r.cards.filter((c) => c.nid === n.id), r.mediaMap, r.decks);
-      d.presentation.media.forEach((name) => media.add(name));
       const result = checkTags(n.tags, meta, !!meta.supplement);
+      d.presentation = makePresentation(meta.textbook ? { ...n, tags: result.tags } : n, model, r.cards.filter((c) => c.nid === n.id), r.mediaMap, decks);
+      d.presentation.media.forEach((name) => media.add(name));
       if (official) {
         const subjectTag = official.subject === 'Reading' ? 'Reading' : 'Language_Usage';
         const otherTag = official.subject === 'Reading' ? 'Language_Usage' : 'Reading';
@@ -92,6 +106,7 @@ export async function prepareTeachingImport(file, filename, options, workDir, co
       }
       d.tags = result.tags;
       if (exam) d.exam_paper = true;
+      if (meta.textbook) d.textbook = { ...meta.textbook, unit: textbookUnit, article: meta.articleLocator };
       d.tiers = meta.tier ? [meta.tier] : tiersFromTags(n.tags);
       // File tiers describe a vocabulary selection, never fill or replace a missing word CEFR.
       if (meta.tier && !d.tags.includes(`档位::${meta.tier}`)) d.tags.push(`档位::${meta.tier}`);
@@ -103,9 +118,9 @@ export async function prepareTeachingImport(file, filename, options, workDir, co
     const tiers = [...new Set(cards.flatMap((c) => c.data.tiers))];
     return {
       file: filename, fingerprint: hash(bytes), cards, media: [...media], warnings: [...warnings],
-      paper: { paper_id: paperId, bank: meta.use, name: meta.material.replace(/-/g, ' '), sort: 0,
-        sections: [{ id: sectionId, label: [meta.locator, meta.title].filter(Boolean).join(' · '), board: meta.locator, piece: meta.title, level: '', tiers, sort: meta.sectionSort || 0, count: cards.length, ...(exam && meta.manifestSection ? { examPartId: meta.manifestSection } : {}), tags: [meta.material.replace(/-/g, ' '), meta.locator, ...[...ritRanges].sort().map((range) => 'RIT_' + range)] }],
-        source: { schema: 1, courses: meta.courses, sourceType: meta.sourceType, edition: String(meta.edition || '').trim(), materialSlug: meta.material, filename, batch: meta.batch, version: meta.version, tiers, ...(exam ? { examPaper: true, ...(meta.legacyManifest ? { legacyExamManifest: true } : {}), ...(meta.materialId ? { originalMaterialId: meta.materialId } : {}) } : {}), tagsSupplemented: !!meta.supplement, ...(official ? { officialVocabulary: { schema: 'map-official-vocab-v1', subject: official.subject, ritRanges: [...ritRanges].sort() } } : {}), ...(grammar ? { grammar_schema: 'grammar-bank-v1', topic: meta.topic } : {}) } },
+      paper: { paper_id: paperId, bank: meta.use, name: meta.textbook?.book || meta.material.replace(/-/g, ' '), sort: 0,
+        sections: [{ id: sectionId, label: textbookUnit || [meta.locator, meta.title].filter(Boolean).join(' · '), board: meta.locator, piece: meta.title, level: '', tiers, sort: meta.sectionSort || 0, count: cards.length, ...(exam && meta.manifestSection ? { examPartId: meta.manifestSection } : {}), tags: [meta.material.replace(/-/g, ' '), meta.locator, ...[...ritRanges].sort().map((range) => 'RIT_' + range)] }],
+        source: { schema: 1, courses: meta.courses, sourceType: meta.sourceType, edition: String(meta.edition || '').trim(), materialSlug: meta.material, filename, batch: meta.batch, version: meta.version, tiers, ...(meta.textbook ? { textbookBook: meta.textbook.book } : {}), ...(exam ? { examPaper: true, ...(meta.legacyManifest ? { legacyExamManifest: true } : {}), ...(meta.materialId ? { originalMaterialId: meta.materialId } : {}) } : {}), tagsSupplemented: !!meta.supplement, ...(official ? { officialVocabulary: { schema: 'map-official-vocab-v1', subject: official.subject, ritRanges: [...ritRanges].sort() } } : {}), ...(grammar ? { grammar_schema: 'grammar-bank-v1', topic: meta.topic } : {}) } },
     };
   } finally { r.cleanup(); }
 }
